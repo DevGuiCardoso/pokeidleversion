@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Gerador de Arte Procedural</title>
+<style>
+:root{
+  --bg:#12101f; --panel:#1c1830; --panel2:#241f3d; --edge:#453a6e;
+  --gold:#f2c14e; --txt:#e8e4f5; --dim:#9a92b8; --accent:#5ad0e0;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);
+  font:14px/1.5 "Segoe UI",system-ui,sans-serif}
+header{padding:14px 18px;border-bottom:3px solid var(--edge);background:var(--panel);
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+h1{font-size:18px;margin:0;letter-spacing:.5px}
+h1 b{color:var(--gold)}
+.badge{font-size:11px;background:var(--panel2);border:1px solid var(--edge);
+  border-radius:3px;padding:2px 7px;color:var(--dim)}
+main{display:grid;grid-template-columns:300px 1fr;gap:16px;padding:16px;align-items:start}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:2px solid var(--edge);border-radius:5px;padding:14px}
+section+section{margin-top:14px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--accent);
+  margin:0 0 10px;border-bottom:1px solid var(--panel2);padding-bottom:6px}
+label{display:block;font-size:12px;color:var(--dim);margin:10px 0 4px}
+input[type=text],input[type=number],select{
+  width:100%;padding:7px 9px;background:#0f0d1c;color:var(--txt);
+  border:2px solid var(--edge);border-radius:3px;font-size:13px;font-family:inherit}
+input:focus,select:focus{outline:none;border-color:var(--accent)}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+.row>button{flex:0 0 auto}
+button{background:var(--panel2);color:var(--txt);border:2px solid var(--edge);
+  border-radius:3px;padding:7px 11px;font-size:13px;cursor:pointer;font-family:inherit}
+button:hover{border-color:var(--gold);color:var(--gold)}
+button.primary{background:var(--gold);border-color:var(--gold);color:#241a05;font-weight:700}
+button.primary:hover{filter:brightness(1.1);color:#241a05}
+input[type=range]{width:100%;accent-color:var(--gold)}
+.seeds{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+.seeds canvas{width:100%;aspect-ratio:1;background:#0f0d1c;border:2px solid var(--panel2);
+  border-radius:3px;cursor:pointer;image-rendering:pixelated;display:block}
+.seeds canvas:hover{border-color:var(--gold)}
+#stage{display:flex;justify-content:center;align-items:center;min-height:320px;
+  background:
+    repeating-conic-gradient(#0f0d1c 0% 25%, #17142a 0% 50%) 0 0/24px 24px;
+  border:2px solid var(--edge);border-radius:5px;padding:16px;overflow:auto}
+#out{max-width:100%;max-height:56vh;image-rendering:pixelated;
+  box-shadow:0 6px 0 rgba(0,0,0,.4);background:#000}
+.meta{margin-top:10px;font-size:12px;color:var(--dim);text-align:center}
+.meta code{color:var(--gold);background:#0f0d1c;padding:1px 5px;border-radius:3px}
+.tip{font-size:12px;color:var(--dim);margin-top:8px}
+footer{padding:10px 18px 26px;color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🎨 <b>Gerador de Arte Procedural</b></h1>
+  <span class="badge">canvas 2D puro · sem arquivos externos · determinístico por seed</span>
+</header>
+
+<main>
+  <!-- ============ PAINEL DE CONTROLES ============ -->
+  <div>
+    <section>
+      <h2>Gerador</h2>
+      <label for="gen">Tipo de arte</label>
+      <select id="gen">
+        <option value="sprite">Sprite de criatura (pixel art simétrica)</option>
+        <option value="terrain">Terreno / mapa ruidoso (fBm)</option>
+        <option value="tile">Tile de cenário (seamless)</option>
+        <option value="nebula">Nebulosa / aura (radial)</option>
+        <option value="crystal">Cristal / fragmento geométrico</option>
+      </select>
+
+      <label for="seed">Seed (texto ou número)</label>
+      <div class="row">
+        <input type="text" id="seed" value="pikachu" spellcheck="false">
+        <button id="dice" title="Seed aleatória">🎲</button>
+      </div>
+
+      <label for="size">Tamanho</label>
+      <select id="size">
+        <option value="64">64 × 64</option>
+        <option value="128" selected>128 × 128</option>
+        <option value="256">256 × 256</option>
+        <option value="512">512 × 512</option>
+      </select>
+
+      <label for="scale">Escala do pixel — <span id="scaleVal">2</span>px</label>
+      <input type="range" id="scale" min="1" max="8" step="1" value="2">
+
+      <label for="palette">Paleta</label>
+      <select id="palette">
+        <option value="ember">Fire (brasa)</option>
+        <option value="aqua">Água</option>
+        <option value="forest">Floresta</option>
+        <option value="candy">Doce</option>
+        <option value="void">Vazio</option>
+        <option value="gold">Ouro</option>
+      </select>
+
+      <label for="sat">Saturação — <span id="satVal">100</span>%</label>
+      <input type="range" id="sat" min="0" max="200" step="5" value="100">
+
+      <label for="gamma">Brilho — <span id="gammaVal">100</span>%</label>
+      <input type="range" id="gamma" min="40" max="180" step="5" value="100">
+
+      <div class="row" style="margin-top:14px">
+        <button class="primary" id="go">✨ Gerar</button>
+        <button id="dl">⬇ PNG</button>
+      </div>
+      <div class="tip">A seed é gravada na URL — compartilhe o link para
+        reproduzir exatamente a mesma imagem.</div>
+    </section>
+
+    <section>
+      <h2>Variações da seed</h2>
+      <div class="seeds" id="seeds"></div>
+      <div class="tip">Clique numa variação para usá-la.</div>
+    </section>
+  </div>
+
+  <!-- ============ PRÉ-VISUALIZAÇÃO ============ -->
+  <section>
+    <h2>Resultado</h2>
+    <div id="stage"><canvas id="out" width="128" height="128"></canvas></div>
+    <div class="meta" id="meta"></div>
+  </section>
+</main>
+
+<footer>
+  Geração 100% local via <code><canvas></code> — nenhuma imagem é baixada.
+  Use com o seletor de região (<code>tools/region_picker.html</code>) para recortar
+  partes da arte gerada.
+</footer>
+
+<script>
+'use strict';
+/* ==========================================================
+   NÚCLEO DETERMINÍSTICO
+   ========================================================== */
+function hashStr(s){
+  let h = 2166136261 >>> 0;
+  s = String(s);
+  for(let i=0;i<s.length;i++){
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function mulberry32(seed){
+  let a = seed >>> 0;
+  return function(){
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+/* ruído de valor + fBm (mesmo princípio do mapa do jogo) */
+function noise2(x, y, seed){
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf*xf*(3-2*xf), v = yf*yf*(3-2*yf);
+  const h = (a, b) => {
+    let n = (Math.imul(a, 374761393) + Math.imul(b, 668265263) + Math.imul(seed, 2654435761)) | 0;
+    n = (n ^ (n >>> 13)) | 0;
+    n = Math.imul(n, 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  const a = h(xi, yi), b = h(xi+1, yi), c = h(xi, yi+1), d = h(xi+1, yi+1);
+  return (a*(1-u) + b*u) * (1-v) + (c*(1-u) + d*u) * v;
+}
+function fbm(x, y, seed, oct){
+  oct = oct || 5;
+  let s = 0, amp = .5, frq = 1, norm = 0;
+  for(let i=0;i<oct;i++){
+    s += amp * noise2(x*frq, y*frq, seed + i*1013);
+    norm += amp; amp *= .5; frq *= 2;
+  }
+  return s / norm;
+}
+
+/* ==========================================================
+   PALETAS
+   ========================================================== */
+const PALETTES = {
+  ember:  ['#1a0b12','#5c1e14','#a83a1c','#e86a20','#ffb030','#ffe8a0'],
+  aqua:   ['#08131f','#123a58','#1e6a94','#3a9ac8','#7ad0e8','#e6fbff'],
+  forest: ['#0d1a10','#1e3a20','#2f5a2c','#4a8a3a','#7ec850','#d8f0a0'],
+  candy:  ['#1a0f24','#5a2460','#a03a80','#e05a90','#ffa0c0','#fff0f8'],
+  void:   ['#050510','#16123a','#2c2470','#4a3aa8','#7a68e0','#c8bcff'],
+  gold:   ['#150f05','#3a2a08','#6e4e10','#a87a1c','#e0b038','#ffe89a']
+};
+const TERRAIN = ['#0d2b4a','#1e5a94','#3a8ac8','#c8b47a','#4a8a3a','#2f5a2c','#7a7468','#e8f0ff'];
+
+/* ==========================================================
+   AJUSTES DE COR (saturação/brilho pós-processo)
+   ========================================================== */
+function adjust(r, g, b, sat, gamma){
+  const l = 0.299*r + 0.587*g + 0.114*b;
+  r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
+  const k = gamma;
+  r *= k; g *= k; b *= k;
+  return [r < 0 ? 0 : r > 255 ? 255 : r,
+          g < 0 ? 0 : g > 255 ? 255 : g,
+          b < 0 ? 0 : b > 255 ? 255 : b];
+}
+function hex2rgb(h){
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+/* interpola a paleta em t = 0..1 */
+function ramp(pal, t){
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const n = pal.length - 1;
+  const f = t * n, i = Math.min(n - 1, Math.floor(f)), k = f - i;
+  const a = hex2rgb(pal[i]), b = hex2rgb(pal[i+1]);
+  return [a[0] + (b[0]-a[0])*k, a[1] + (b[1]-a[1])*k, a[2] + (b[2]-a[2])*k];
+}
+
+/* ==========================================================
+   GERADORES
+   ========================================================== */
+function genSprite(ctx, S, seed, pal, px){
+  const rnd = mulberry32(seed);
+  const N = Math.max(8, Math.floor(S / px));   /* grade lógica */
+  const cell = S / N;
+  const img = ctx.createImageData(S, S);
+  const d = img.data;
+  const put = (gx, gy, rgb) => {
+    if(gx < 0 || gy < 0 || gx >= N || gy >= N) return;
+    const x0 = Math.floor(gx*cell), y0 = Math.floor(gy*cell);
+    for(let y=y0;y<Math.floor((gx+1)*cell);y++)
+      for(let x=x0;x<Math.floor((gy+1)*cell);x++){
+        const o = (y*S + x)*4;
+        d[o] = rgb[0]; d[o+1] = rgb[1]; d[o+2] = rgb[2]; d[o+3] = 255;
+      }
+  };
+  /* silhueta: elipse deformada + membros, espelhada no eixo central */
+  const cx = N/2, cy = N/2 + (rnd()-0.5)*N*0.1;
+  const rx = N * (0.20 + rnd()*0.14), ry = N * (0.22 + rnd()*0.16);
+  const lobes = 2 + Math.floor(rnd()*3);
+  const wob = [];
+  for(let i=0;i<8;i++) wob.push(0.75 + rnd()*0.5);
+  const inBody = (gx, gy) => {
+    const dx = gx - cx, dy = gy - cy;
+    const ang = Math.atan2(dy, dx);
+    const m = Math.round((ang / (Math.PI*2) + 1) * 8) % 8;
+    const rr = wob[m] * (1 + 0.10 * Math.sin(ang * lobes * 2));
+    return (dx*dx)/(rx*rx*rr*rr) + (dy*dy)/(ry*ry*rr*rr) <= 1;
+  };
+  /* pernas / chifres / cauda extras */
+  const arms = [];
+  const armCount = 1 + Math.floor(rnd()*3);
+  for(let i=0;i<armCount;i++){
+    arms.push({ a: rnd()*Math.PI*2, len: N*(0.14+rnd()*0.18), w: 1 + Math.floor(rnd()*2) });
+  }
+
+  const bodyT = 0.45 + rnd()*0.3;
+  const outline = hex2rgb(pal[1]);
+  for(let gy=0; gy<N; gy++){
+    for(let gx=0; gx<N; gx++){
+      const half = Math.min(gx, N-1-gx);
+      /* espelha a direita sobre a esquerda para simetria vertical */
+      let px2 = gx;
+      if(gx > cx) px2 = Math.floor(cx) - (gx - Math.floor(cx));
+      let filled = inBody(px2, gy);
+      if(!filled){
+        for(const a of arms){
+          const ex = cx + Math.cos(a.a)*a.len, ey = cy + Math.sin(a.a)*a.len;
+          const t = Math.max(0, Math.min(1,
+            ((px2-cx)*(ex-cx) + (gy-cy)*(ey-cy)) / Math.max(1,(ex-cx)**2 + (ey-cy)**2)));
+          const qx = cx + (ex-cx)*t, qy = cy + (ey-cy)*t;
+          const dd = Math.hypot(px2-qx, gy-qy);
+          if(dd <= a.w + 0.6 && t > 0.15){ filled = true; break; }
+        }
+      }
+      if(!filled){ put(gx, gy, [0,0,0]); continue; }
+      /* sombreamento: gradiente vertical + ruído */
+      const shade = 1 - (gy - (cy - ry)) / (ry*2.2);
+      const nz = noise2(px2*0.6, gy*0.6, seed) * 0.25;
+      let t = bodyT * (0.45 + shade*0.8) + nz;
+      /* borda escura */
+      const edge = !inBody(Math.min(px2+1, Math.floor(cx)), gy) ||
+                   !inBody(Math.max(px2-1, 0), gy) ||
+                   !inBody(px2, Math.min(gy+1, N-1)) ||
+                   !inBody(px2, Math.max(gy-1, 0));
+      put(gx, gy, edge ? outline : ramp(pal, t));
+    }
+  }
+  /* olhos */
+  const eyeY = Math.floor(cy - ry*0.35);
+  const eyeX = Math.max(1, Math.floor(cx - rx*0.45));
+  for(let k=0;k<2;k++){
+    const ex = k ? (N-1-eyeX) : eyeX;
+    for(let y=0;y<2;y++) for(let x=0;x<2;x++){
+      const rgb = (x===0 && y===0) ? [255,255,255] : [16,14,30];
+      put(ex+x-1, eyeY+y, rgb);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function genTerrain(ctx, S, seed, pal, px){
+  const img = ctx.createImageData(S, S);
+  const d = img.data;
+  const sat = 1, gam = 1;
+  for(let y=0;y<S;y++){
+    for(let x=0;x<S;x++){
+      const n = fbm(x/S*5, y/S*5, seed, 6);
+      const ridge = Math.abs(fbm(x/S*9 + 40, y/S*9 + 40, seed+77, 4) - 0.5) * 2;
+      let e = n * 0.75 + (1 - ridge) * 0.25;
+      e = Math.pow(e, 1.15);
+      const rgb = ramp(TERRAIN, e);
+      const o = (y*S + x)*4;
+      /* dithering 4x4 para levez estilo retrô */
+      const bayer = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]][y%4][x%4];
+      const dd = (bayer/16 - 0.5) * 6;
+      d[o]   = Math.max(0, Math.min(255, rgb[0]+dd));
+      d[o+1] = Math.max(0, Math.min(255, rgb[1]+dd));
+      d[o+2] = Math.max(0, Math.min(255, rgb[2]+dd));
+      d[o+3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function genTile(ctx, S, seed, pal, px){
+  const rnd = mulberry32(seed);
+  const base = ramp(pal, 0.45 + rnd()*0.2);
+  ctx.fillStyle = `rgb(${base[0]|0},${base[1]|0},${base[2]|0})`;
+  ctx.fillRect(0,0,S,S);
+  /* manchas com wrap-around (tile costura com si mesmo) */
+  const blobs = 14 + Math.floor(rnd()*18);
+  for(let i=0;i<blobs;i++){
+    const bx = rnd()*S, by = rnd()*S, r = S*(0.05+rnd()*0.16);
+    const col = ramp(pal, 0.25 + rnd()*0.55);
+    ctx.fillStyle = `rgba(${col[0]|0},${col[1]|0},${col[2]|0},${(0.35+rnd()*0.5).toFixed(2)})`;
+    for(let ox=-1;ox<=1;ox++) for(let oy=-1;oy<=1;oy++){
+      ctx.beginPath();
+      ctx.arc(bx+ox*S, by+oy*S, r, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+  /* speckle pixelado */
+  const sp = Math.max(1, px);
+  const n = Math.floor(S*S/(sp*sp) * 0.10);
+  for(let i=0;i<n;i++){
+    const gx = Math.floor(rnd()*S/sp), gy = Math.floor(rnd()*S/sp);
+    const col = ramp(pal, rnd());
+    ctx.fillStyle = `rgb(${col[0]|0},${col[1]|0},${col[2]|0})`;
+    ctx.fillRect(gx*sp, gy*sp, sp, sp);
+  }
+}
+
+function genNebula(ctx, S, seed, pal){
+  const rnd = mulberry32(seed);
+  ctx.fillStyle = '#05040c';
+  ctx.fillRect(0,0,S,S);
+  ctx.globalCompositeOperation = 'lighter';
+  const blobs = 40 + Math.floor(rnd()*50);
+  for(let i=0;i<blobs;i++){
+    const x = rnd()*S, y = rnd()*S;
+    const r = S*(0.04 + rnd()*0.30);
+    const col = ramp(pal, 0.3 + rnd()*0.7);
+    const a = 0.04 + rnd()*0.14;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${col[0]|0},${col[1]|0},${col[2]|0},${a.toFixed(3)})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI*2); ctx.fill();
+  }
+  /* estrelas */
+  const stars = Math.floor(S*S/260);
+  for(let i=0;i<stars;i++){
+    const x = Math.floor(rnd()*S), y = Math.floor(rnd()*S);
+    const b = rnd();
+    ctx.fillStyle = b > 0.9 ? '#ffffff' : `rgba(220,225,255,${(0.25+b*0.6).toFixed(2)})`;
+    ctx.fillRect(x, y, 1, 1);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function genCrystal(ctx, S, seed, pal, px){
+  const rnd = mulberry32(seed);
+  ctx.clearRect(0,0,S,S);
+  const cx = S/2, cy = S/2;
+  const shards = 5 + Math.floor(rnd()*7);
+  for(let i=0;i<shards;i++){
+    const ang = (i/shards)*Math.PI*2 + rnd()*0.7;
+    const len = S*(0.22 + rnd()*0.26);
+    const wdt = S*(0.05 + rnd()*0.10);
+    const ex = cx + Math.cos(ang)*len, ey = cy + Math.sin(ang)*len;
+    const nx = Math.cos(ang+Math.PI/2), ny = Math.sin(ang+Math.PI/2);
+    const col = ramp(pal, 0.35 + rnd()*0.6);
+    ctx.beginPath();
+    ctx.moveTo(cx + nx*wdt*0.3, cy + ny*wdt*0.3);
+    ctx.lineTo(ex + nx*wdt, ey + ny*wdt);
+    ctx.lineTo(ex - nx*wdt, ey - ny*wdt);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(cx, cy, ex, ey);
+    g.addColorStop(0, `rgba(255,255,255,0.85)`);
+    g.addColorStop(0.35, `rgba(${col[0]|0},${col[1]|0},${col[2]|0},0.9)`);
+    g.addColorStop(1, `rgba(${(col[0]*0.4)|0},${(col[1]*0.4)|0},${(col[2]*0.6)|0},0.55)`);
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.35)';
+    ctx.lineWidth = Math.max(1, px/2);
+    ctx.stroke();
+  }
+  /* brilho central */
+  const g2 = ctx.createRadialGradient(cx, cy, 0, cx, cy, S*0.22);
+  g2.addColorStop(0, 'rgba(255,255,255,.55)');
+  g2.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g2;
+  ctx.beginPath(); ctx.arc(cx, cy, S*0.22, 0, Math.PI*2); ctx.fill();
+}
+
+/* ==========================================================
+   ORQUESTRAÇÃO
+   ========================================================== */
+const $ = (id)=>document.getElementById(id);
+const out = $('out'), octx = out.getContext('2d');
+
+function currentParams(){
+  return {
+    gen: $('gen').value,
+    seed: $('seed').value || '0',
+    size: parseInt($('size').value, 10),
+    px: parseInt($('scale').value, 10),
+    pal: $('palette').value,
+    sat: parseInt($('sat').value, 10) / 100,
+    gam: parseInt($('gamma').value, 10) / 100
+  };
+}
+function writeHash(p){
+  const qs = `gen=${encodeURIComponent(p.gen)}&seed=${encodeURIComponent(p.seed)}` +
+             `&size=${p.size}&scale=${p.px}&pal=${p.pal}` +
+             `&sat=${Math.round(p.sat*100)}&gamma=${Math.round(p.gam*100)}`;
+  history.replaceState(null, '', '#' + qs);
+}
+function readHash(){
+  const h = location.hash.replace(/^#/, '');
+  if(!h) return null;
+  const q = {};
+  h.split('&').forEach(kv => { const [k, v] = kv.split('='); if(k) q[k] = decodeURIComponent(v||''); });
+  if(!q.gen) return null;
+  return q;
+}
+
+function render(canvas, p, seedText){
+  const S = p.size;
+  canvas.width = S; canvas.height = S;
+  const c = canvas.getContext('2d');
+  c.imageSmoothingEnabled = false;
+  c.clearRect(0, 0, S, S);
+  const seed = hashStr(seedText);
+  const pal = PALETTES[p.pal] || PALETTES.ember;
+  switch(p.gen){
+    case 'sprite':   genSprite(c, S, seed, pal, p.px); break;
+    case 'terrain':  genTerrain(c, S, seed, pal, p.px); break;
+    case 'tile':     genTile(c, S, seed, pal, p.px); break;
+    case 'nebula':   genNebula(c, S, seed, pal); break;
+    case 'crystal':  genCrystal(c, S, seed, pal, p.px); break;
+  }
+  /* pós: saturação/brilho */
+  if(p.sat !== 1 || p.gam !== 1){
+    const img = c.getImageData(0,0,S,S), d = img.data;
+    for(let i=0;i<d.length;i+=4){
+      const [r,g,b] = adjust(d[i], d[i+1], d[i+2], p.sat, p.gam);
+      d[i] = r; d[i+1] = g; d[i+2] = b;
+    }
+    c.putImageData(img, 0, 0);
+  }
+}
+
+function generate(){
+  const p = currentParams();
+  $('scaleVal').textContent = p.px;
+  $('satVal').textContent = Math.round(p.sat*100);
+  $('gammaVal').textContent = Math.round(p.gam*100);
+  out.style.imageRendering = 'pixelated';
+  render(out, p, p.seed);
+  writeHash(p);
+  $('meta').innerHTML =
+    `<code>${p.gen}</code> · <code>${p.size}×${p.size}</code> · seed <code>${p.seed}</code>` +
+    ` · hash <code>${hashStr(p.seed).toString(16)}</code> · paleta <code>${p.pal}</code>`;
+  buildVariants(p);
+}
+
+function buildVariants(p){
+  const box = $('seeds');
+  box.innerHTML = '';
+  const n = 6;
+  for(let i=0;i<n;i++){
+    const cv = document.createElement('canvas');
+    cv.width = 96; cv.height = 96;
+    cv.title = p.seed + '~' + i;
+    render(cv, Object.assign({}, p, {size:96}), p.seed + '~' + i);
+    cv.addEventListener('click', ()=>{
+      $('seed').value = p.seed + '~' + i;
+      generate();
+    });
+    box.appendChild(cv);
+  }
+}
+
+/* --------- eventos --------- */
+$('go').addEventListener('click', generate);
+$('dice').addEventListener('click', ()=>{
+  $('seed').value = Math.random().toString(36).slice(2, 9);
+  generate();
+});
+$('dl').addEventListener('click', ()=>{
+  const a = document.createElement('a');
+  a.download = `arte-${currentParams().gen}-${currentParams().seed}.png`;
+  a.href = out.toDataURL('image/png');
+  a.click();
+});
+['gen','size','scale','palette','sat','gamma'].forEach(id=>{
+  $(id).addEventListener('input', generate);
+});
+$('seed').addEventListener('keydown', e=>{ if(e.key === 'Enter') generate(); });
+
+/* --------- hidrata a partir da URL --------- */
+(function init(){
+  const q = readHash();
+  if(q){
+    if(q.gen) $('gen').value = q.gen;
+    if(q.seed) $('seed').value = q.seed;
+    if(q.size) $('size').value = q.size;
+    if(q.scale) $('scale').value = q.scale;
+    if(q.pal) $('palette').value = q.pal;
+    if(q.sat) $('sat').value = q.sat;
+    if(q.gamma) $('gamma').value = q.gamma;
+  }
+  generate();
+})();
+</script>
+</body>
+</html>

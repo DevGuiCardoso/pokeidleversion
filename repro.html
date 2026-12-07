@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Repro — estado de renderização</title>
+<style>
+  html,body{margin:0;background:#111;}
+  #wrap{width:880px;height:560px;position:relative;background:#0c1420;overflow:hidden;}
+  #gameCanvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;display:block;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="gameCanvas"></canvas></div>
+
+<script src="../../src/data/pokemonDB.js"></script>
+<script src="../../src/engine/SoundManager.js"></script>
+<script src="../../src/engine/SpriteGenerator.js"></script>
+<script src="../../src/engine/ParticleSystem.js"></script>
+<script src="../../src/engine/GameEngine.js"></script>
+
+<script>
+'use strict';
+/* ============================================================
+   Detector de transparência indevida + vazamento de estado
+   no renderer REAL (Chromium), com mortes forçadas.
+   ============================================================ */
+window.__report = { frames:0, transparentFrames:0, stateLeaks:[], errors:[], samples:[],
+                    scratchBlits:0, shrunkBlits:0, shrinkSamples:[] };
+
+/* --- captura de erros --- */
+const _consoleError = console.error;
+console.error = function(){
+  const msg = Array.prototype.map.call(arguments, a=>(a && a.stack)||String(a)).join(' ');
+  window.__report.errors.push(msg);
+  _consoleError.apply(console, arguments);
+};
+window.addEventListener('error', e=>window.__report.errors.push('window.onerror: '+e.message+' @'+e.filename+':'+e.lineno));
+window.addEventListener('unhandledrejection', e=>window.__report.errors.push('unhandled: '+String(e.reason)));
+
+/* --- instrumenta os contextos 2D REAIS (HTMLCanvas + OffscreenCanvas) --- */
+(function instrument(){
+  const protos = [window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype];
+  if(window.OffscreenCanvasRenderingContext2D) protos.push(window.OffscreenCanvasRenderingContext2D.prototype);
+  let depth = 0;
+  protos.forEach(P => {
+    if(!P || P.__instrumented) return;
+    P.__instrumented = true;
+  const origSave = P.save, origRestore = P.restore;
+  const origTranslate = P.translate, origDrawImage = P.drawImage;
+  const origClearRect = P.clearRect, origFillRect = P.fillRect;
+
+  P.save = function(){ depth++; return origSave.call(this); };
+  P.restore = function(){
+    depth--;
+    if(depth < 0){ window.__report.stateLeaks.push('restore() sem save()'); depth = 0; }
+    return origRestore.call(this);
+  };
+  const bad = (fn, args)=>{
+    for(let i=0;i<args.length;i++){
+      if(typeof args[i]==='number' && !Number.isFinite(args[i])){
+        window.__report.stateLeaks.push(fn+'('+Array.prototype.join.call(args,',')+') não-finito');
+        return true;
+      }
+    }
+    return false;
+  };
+  P.translate = function(x,y){ if(bad('translate',arguments)) return; return origTranslate.call(this,x,y); };
+  P.fillRect  = function(x,y,w,h){ if(bad('fillRect',arguments)) return; return origFillRect.call(this,x,y,w,h); };
+  P.clearRect = function(x,y,w,h){ if(bad('clearRect',arguments)) return; return origClearRect.call(this,x,y,w,h); };
+  P.drawImage = function(img){
+    if(!img){ window.__report.stateLeaks.push('drawImage(null)'); return; }
+    if(typeof bad === 'function'){
+      const a = Array.prototype.slice.call(arguments,1);
+      if(bad('drawImage', a)) return;
+      const sw = img.width != null ? img.width : img.displayWidth;
+      const sh = img.height != null ? img.height : img.displayHeight;
+      if(!Number.isFinite(sw) || !Number.isFinite(sh) || !(sw>0) || !(sh>0)){
+        const msg = 'drawImage fonte inválida ' + sw + 'x' + sh +
+                    ' @ ' + ((new Error().stack)||'').split('\n').slice(1,6).join(' | ');
+        window.__report.stateLeaks.push(msg);
+        return;
+      }
+      /* rastreia blits do canvas de "flash" compartilhado (160x160) */
+      if(img.width === 160 && img.height === 160){
+        window.__report.scratchBlits = (window.__report.scratchBlits||0) + 1;
+        /* 5 args: (img,dx,dy,dw,dh) · 9 args: (img,sx,sy,sw,sh,dx,dy,dw,dh) */
+        const nine = arguments.length >= 9;
+        const srcW = nine ? arguments[3] : img.width;
+        const dstW = nine ? arguments[7] : arguments[3];
+        const dstH = nine ? arguments[8] : arguments[4];
+        if(typeof dstW === 'number' && dstW < srcW * 0.5){
+          window.__report.shrunkBlits = (window.__report.shrunkBlits||0) + 1;
+          if(window.__report.shrinkSamples.length < 6){
+            window.__report.shrinkSamples.push({
+              frame, srcW, dstW, dstH, nine,
+              state: g ? g.state : '?', hasWild: !!(g && g.wild)
+            });
+          }
+        }
+      }
+    }
+    try{ return origDrawImage.apply(this, arguments); }
+    catch(e){ window.__report.errors.push('drawImage: ' + e.message); }
+  };
+  /* detecta erros de desenho */
+  });
+  window.__ctxDepth = ()=>depth;
+})();
+
+/* --- engine --- */
+const canvas = document.getElementById('gameCanvas');
+const save = PokeDB.startSave('Repro', 'charmander');
+save.settings.autoHunt = true;
+save.settings.autoCapture = false;
+save.settings.daylight = 'night';   /* força iluminação (path de luz) */
+save.settings.shake = true;
+save.inv.pokeball = 999;
+save.inv.masterball = 99;
+save.inv.potion = 99;
+
+window.__report.flashDraws = 0;
+window.__report.maxFlashT = 0;
+window.__report.blankSprites = [];
+/* rastreia se o ramo de "flash" do drawSprite chega a ser acionado */
+(function(){
+  const orig = window.SpriteGen.drawSprite;
+  window.SpriteGen.drawSprite = function(ctx, spr, x, y, o){
+    if(o && o.flash > 0){
+      window.__report.flashDraws++;
+      if(window.__report.flashSamples.length < 6){
+        window.__report.flashSamples.push({
+          frame, flash:o.flash, sprW:spr&&spr.w, sprH:spr&&spr.h,
+          state: g ? g.state : '?'
+        });
+      }
+    }
+    return orig.apply(this, arguments);
+  };
+})();
+window.__report.flashSamples = [];
+
+const g = new window.GameEngineCls();
+window.Game = g;
+g.boot(canvas, save, {demo:true, logHook(){}, toastHook(){}});
+
+const dctx = g.dctx, bctx = g.bctx;
+window.__origRender = g.render.bind(g);
+let killsForced = 0;
+
+/* estado do contexto do buffer/display a cada frame */
+function ctxState(c, name){
+  if(!c) return null;
+  return {
+    name, alpha:c.globalAlpha, comp:c.globalCompositeOperation, filter:c.filter,
+    depth: window.__ctxDepth()
+  };
+}
+
+/* amostra de pixels: quanto do display está realmente transparente */
+function alphaStats(){
+  try{
+    const w = canvas.width, h = canvas.height;
+    const d = dctx.getImageData(0,0,w,h).data;
+    let trans = 0, partial = 0, total = w*h;
+    for(let i=3;i<d.length;i+=4){
+      if(d[i] === 0) trans++;
+      else if(d[i] < 250) partial++;
+    }
+    return {trans, partial, total};
+  }catch(e){ return {err:String(e)}; }
+}
+
+/* fração de pixels opacos de um canvas-fonte (detecta sprite "vazio") */
+function opaqueFrac(cv){
+  if(!cv || !cv.width || !cv.height) return -1;
+  try{
+    const d = cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data;
+    let n = 0;
+    for(let i=3;i<d.length;i+=4) if(d[i] > 8) n++;
+    return n / (cv.width*cv.height);
+  }catch(e){ return -1; }
+}
+function auditSprites(){
+  const out = [];
+  const push = (label, cv)=>{
+    const f = opaqueFrac(cv);
+    if(f >= 0 && f < 0.02) out.push(label + ' VAZIO ('+cv.width+'x'+cv.height+')');
+    return f;
+  };
+  /* treinador */
+  ['down','up','side'].forEach(dir=>{
+    ['idle','walk','throw'].forEach(a=>{
+      push('trainer:'+dir+':'+a+':0', SpriteGen.getTrainer(dir,a,0));
+    });
+  });
+  /* ativo / selvagem / corpo */
+  const act = g.activeMon();
+  if(act){
+    const s = SpriteGen.getMonSprite(act.sp, act.shiny) || SpriteGen.proceduralSprite(act.sp, act.shiny);
+    if(s && s.frames) s.frames.forEach((fr,i)=>push('active:'+act.sp+':f'+i, fr));
+  }
+  if(g.wild){
+    const s = SpriteGen.getMonSprite(g.wild.key, g.wild.shiny) || SpriteGen.proceduralSprite(g.wild.key, g.wild.shiny);
+    if(s && s.frames) s.frames.forEach((fr,i)=>push('wild:'+g.wild.key+':f'+i, fr));
+  }
+  g.fainted.forEach((f,i)=>{
+    const s = SpriteGen.getMonSprite(f.key, f.shiny) || SpriteGen.proceduralSprite(f.key, f.shiny);
+    if(s && s.frames) s.frames.forEach((fr,j)=>push('faint:'+f.key+':'+i+':f'+j, fr));
+  });
+  /* tiles/decor */
+  push('tile:grass', SpriteGen.getTile(g.area.biome,'grass',0));
+  push('tile:water', SpriteGen.getTile(g.area.biome,'water',0));
+  push('decor:tree', SpriteGen.getDecor(g.area.biome,'tree',0));
+  if(out.length){
+    window.__report.blankSprites = window.__report.blankSprites.concat(
+      out.map(s=>({frame, area:g.area.id, state:g.state, s}))).slice(0,20);
+  }
+  return out;
+}
+
+let frame = 0;
+const _raf = window.requestAnimationFrame;
+window.requestAnimationFrame = function(cb){
+  return _raf.call(window, function(t){
+    try{ cb(t); }catch(e){ window.__report.errors.push('loop: '+(e.stack||e.message)); }
+    frame++;
+    window.__report.frames++;
+
+    /* ---- força TODOS os caminhos ligados à morte de um pokémon ---- */
+    if(frame % 40 === 0){
+      try{
+        if(g.wild && g.wild.engaged){
+          /* 1) selvagem desmeia (caminho normal do dano) */
+          g.applyDamage('active',
+            {key:'rattata', lvl:Math.max(2,g.wild.lvl), name:'Rattata', sp:'rattata'},
+            {atk: 9999},
+            {n:'Investida', t:'normal', pow:40},
+            {sp:'charmander', name:'Charmander'},
+            'Rattata', 'Charmander');
+          killsForced++;
+        }
+      }catch(e){ window.__report.errors.push('applyDamage(active): '+(e.stack||e.message)); }
+    }
+    /* 2) captura do corpo no chão (captura em andamento) */
+    if(frame % 55 === 0 && g.fainted.length && g.state==='roam'){
+      try{
+        if(g.inv.pokeball > 0) g.throwBall('pokeball');
+      }catch(e){ window.__report.errors.push('throwBall: '+(e.stack||e.message)); }
+    }
+    /* 3) selvagem shiny (adiciona luz dinâmica) */
+    if(frame % 37 === 0 && g.wild) g.wild.shiny = true;
+    /* 4) derrota do ativo → Centro Pokémon (troca de área + fade) */
+    if(frame % 400 === 0 && g.state!=='capture'){
+      try{
+        g.applyDamage('wild',
+          {key:'onix', lvl:60, name:'Onix', sp:'onix'},
+          {atk: 99999},
+          {n:'Pedra', t:'rock', pow:80},
+          {sp:'charmander', name:'Charmander'},
+          'Onix', 'Charmander');
+      }catch(e){ window.__report.errors.push('applyDamage(wild): '+(e.stack||e.message)); }
+    }
+    /* 5) viagem entre áreas (fade + preload de sprites) */
+    if(frame % 300 === 0){
+      try{
+        g.player.level = 1200;
+        const areas = PokeDB.AREAS.map(a=>a.id).filter(id=>id!==g.area.id);
+        g.travelToArea(areas[(frame/300|0) % areas.length]);
+      }catch(e){ window.__report.errors.push('travel: '+(e.stack||e.message)); }
+    }
+    /* 6) golpe NÃO letal → exercita o "flash" de dano (caminho do scratch) */
+    if(frame % 11 === 0 && g.wild && g.wild.engaged){
+      try{
+        g.wild.hp = g.wild.maxHp;
+        g.applyDamage('active',
+          {key:'pidgey', lvl:1, name:'Pidgey', sp:'pidgey'},
+          {atk: 1},
+          {n:'Arranhão', t:'normal', pow:5},
+          {sp:'charmander', name:'Charmander'},
+          'Pidgey', 'Charmander');
+      }catch(e){ window.__report.errors.push('flash-hit: '+(e.stack||e.message)); }
+    }
+    /* mantém caça ativa */
+    if(g.state === 'roam' && g.spawnT > 0.3) g.spawnT = 0.3;
+    if(g.state === 'center') g.centerT = 0.05;
+
+    /* estado do contexto ao fim do quadro (vazamento = tela translúcida) */
+    if(frame % 30 === 0){
+      const chk = (c, label) => {
+        if(!c) return;
+        if(c.globalAlpha !== 1 || c.globalCompositeOperation !== 'source-over' || (c.filter && c.filter !== 'none')){
+          window.__report.stateLeaks.push('fim-de-quadro ' + label +
+            ': alpha=' + c.globalAlpha + ' comp=' + c.globalCompositeOperation + ' filter=' + c.filter);
+        }
+        if(window.__ctxDepth && window.__ctxDepth() !== 0){
+          window.__report.stateLeaks.push('fim-de-quadro ' + label + ': save depth=' + window.__ctxDepth());
+        }
+      };
+      chk(g.bctx, 'buffer');
+      chk(g.dctx, 'display');
+      chk(g.lctx, 'luz');
+    }
+
+    /* auditoria: as fontes de sprite continuam com pixels? */
+    if(g.wild && g.wild.flashT > window.__report.maxFlashT) window.__report.maxFlashT = g.wild.flashT;
+    if(frame % 30 === 0){
+      try{ auditSprites(); }catch(e){ window.__report.errors.push('audit: '+(e.stack||e.message)); }
+    }
+
+    /* verifica pixels transparentes + estado */
+    if(frame % 3 === 0){
+      const st = alphaStats();
+      if(st && !st.err && (st.trans > 0 || st.partial > 0)){
+        window.__report.transparentFrames++;
+        if(window.__report.samples.length < 12){
+          window.__report.samples.push({
+            frame, state:g.state, area:g.area.id, kills:g.player.stats.kills,
+            pixels: st,
+            bctx: ctxState(g.bctx, 'buffer'),
+            dctx: ctxState(g.dctx, 'display'),
+            lctx: ctxState(g.lctx, 'light'),
+            wild: g.wild ? {hp:g.wild.hp, flashT:g.wild.flashT} : null,
+            fainted: g.fainted.length, capt: g.capt ? g.capt.phase : null
+          });
+        }
+      }
+    }
+    if(frame % 600 === 0 && window.__report.samples.length < 3){
+      const st = alphaStats();
+      window.__report.samples.push({frame, ok:true, state:g.state, pixels:st,
+        bctx: ctxState(g.bctx,'buffer'), dctx: ctxState(g.dctx,'display')});
+    }
+  });
+};
+
+/* teste funcional dos ramos de desenho: o sprite continua visível? */
+function coverage(cv){
+  const d = cv.getContext('2d').getImageData(0,0,cv.width,cv.height).data;
+  let n = 0;
+  for(let i=3;i<d.length;i+=4) if(d[i] > 8) n++;
+  return n;
+}
+window.__flashProbe = function(){
+  const t = document.createElement('canvas'); t.width = 64; t.height = 64;
+  const tc = t.getContext('2d');
+  tc.imageSmoothingEnabled = false;
+  const spr = SpriteGen.proceduralSprite('charmander', false);
+  const run = (o)=>{
+    tc.clearRect(0,0,64,64);
+    tc.save(); tc.setTransform(1,0,0,1,0,0); tc.globalAlpha = 1;
+    tc.filter = 'none'; tc.globalCompositeOperation = 'source-over';
+    tc.restore();
+    SpriteGen.drawSprite(tc, spr, 32, 56, o);
+    return coverage(t);
+  };
+  const base = run({});
+  const out = {
+    base,
+    flash: run({scale:1, flash:0.85}),          /* dano recebido */
+    gray:  run({scale:1, gray:0.85}),           /* CORPO desmaiado (só na morte) */
+    rot:   run({scale:1, rot:1.45}),            /* corpo caído */
+    corpse:run({scale:0.8, gray:0.85, rot:1.45, alpha:1}), /* exatamente renderFainted */
+    alpha: run({scale:1, alpha:0.85}),
+    flip:  run({scale:1, flip:true}),
+    shrinkDetected: window.__report.shrunkBlits > 0,
+    offscreenProto: !!window.OffscreenCanvasRenderingContext2D,
+    sprW: spr.w, sprH: spr.h
+  };
+  out.ratioFlash  = base ? +(out.flash/base).toFixed(3) : -1;
+  out.ratioGray   = base ? +(out.gray/base).toFixed(3)  : -1;
+  out.ratioCorpse = base ? +(out.corpse/base).toFixed(3) : -1;
+  return out;
+};
+
+/* estado global de vista p/ o driver */
+window.__diag = function(){
+  return {
+    report: window.__report,
+    depth: window.__ctxDepth(),
+    state: g.state,
+    kills: g.player.stats.kills,
+    forced: killsForced,
+    fainted: g.fainted.length,
+    bufSize: g.buf ? (g.buf.width+'x'+g.buf.height) : 'none',
+    view: g.view,
+    flashProbe: window.__flashProbe(),
+    offscreenPatchActive: (function(){
+      const n = window.__report.stateLeaks.length;
+      try{ new OffscreenCanvas(8,8).getContext('2d').translate(NaN, 1); }catch(e){}
+      const d = window.__report.stateLeaks.length - n;
+      window.__report.stateLeaks.length = n;
+      return d > 0;
+    })(),
+    alphaNow: dctx.globalAlpha, compNow: dctx.globalCompositeOperation, filterNow: dctx.filter
+  };
+};
+window.__ready = true;
+window.__forceFlash = function(){
+  if(!g.wild){ g.spawnT = 0.02; return 'sem-selvagem'; }
+  g.wild.flashT = 0.13;
+  return 'flash-ok';
+};
+window.__spawnWild = function(){ g.spawnT = 0.02; return 'spawn'; };
+</script>
+</body>
+</html>
