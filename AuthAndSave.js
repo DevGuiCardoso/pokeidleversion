@@ -15,7 +15,7 @@ const $$ = (sel, el)=> Array.from((el||document).querySelectorAll(sel));
 /* ---------------- Persistência de contas ---------------- */
 const LS_ACC = 'pi_accounts', LS_SES = 'pi_session';
 const LS_GLOBAL_EVENTS = 'pi_global_events';
-/*const ADMIN_USER = 'Admin', ADMIN_PASS = 'admin123';*/
+
 
 function hashPass(str){
   /* hash simulado (djb2 com salt, 3 rodadas) — troque por bcrypt no backend real */
